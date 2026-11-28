@@ -16,25 +16,17 @@ import { usePWAInstall } from './hooks/usePWAInstall';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { hasPinConfigured } from './utils/pinLock';
 import { generateDishesPdfBlob, triggerBlobDownload } from './utils/pdfGenerator';
-
-const STORAGE_KEY = 'restaurant_kitchen_menu_v84';
-const THEME_KEY = 'kitchen_manual_theme';
-const LAST_BACKUP_KEY = 'kitchen_manual_last_backup';
+import {
+  THEME_KEY,
+  LAST_BACKUP_KEY,
+  loadStoredDishes,
+  saveStoredDishes,
+  loadInitialTheme,
+} from './utils/dishStorage';
 
 export default function App() {
   // 1. Light / Dark Theme (Pedidosapp palette)
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    try {
-      const saved = localStorage.getItem(THEME_KEY);
-      if (saved === 'light' || saved === 'dark') return saved;
-      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        return 'dark';
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-    return 'light';
-  });
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => loadInitialTheme());
 
   useEffect(() => {
     const root = document.documentElement;
@@ -56,81 +48,10 @@ export default function App() {
   const [isInstallGuideOpen, setIsInstallGuideOpen] = useState(false);
 
   // 3. Dish Catalog State with LocalStorage Persistence
-  const [dishes, setDishes] = useState<Dish[]>(() => {
-    let customFromPrev: Dish[] = [];
-    const initialIds = new Set(INITIAL_DISHES.map((d) => d.id));
-
-    try {
-      const prevV83 = localStorage.getItem('restaurant_kitchen_menu_v83');
-      if (prevV83 && !localStorage.getItem(STORAGE_KEY)) {
-        const parsedPrev = JSON.parse(prevV83);
-        if (Array.isArray(parsedPrev)) {
-          customFromPrev = parsedPrev.filter((d: Dish) => !initialIds.has(d.id));
-        }
-      }
-      for (let v = 55; v <= 83; v++) {
-        localStorage.removeItem(`restaurant_kitchen_menu_v${v}`);
-      }
-    } catch {
-      // Ignore
-    }
-
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const initialMap = new Map(INITIAL_DISHES.map((d) => [d.id, d]));
-          const existingIds = new Set(parsed.map((d: Dish) => d.id));
-          const missingInitial = INITIAL_DISHES.filter((d) => !existingIds.has(d.id));
-          return [...parsed, ...missingInitial].map((d: Dish) => {
-            const initial = initialMap.get(d.id);
-            let cat = d.category;
-            if (d.id.startsWith('dish-sando') || d.name.toLowerCase().includes('sando')) {
-              cat = 'entrantes';
-            } else if (d.id.includes('okonomiyaki') || d.name.toLowerCase().includes('okonomiyaki')) {
-              cat = 'okonomiyaki';
-            } else if (d.id.includes('kare') || d.name.toLowerCase().includes('kare') || d.name.toLowerCase().includes('curry')) {
-              cat = 'curry';
-            } else if ((cat as string) === 'principales' || d.id.includes('donburi') || d.name.toLowerCase().includes('-don')) {
-              cat = 'donburi';
-            } else if (d.id.includes('yakisoba') || d.name.toLowerCase().includes('yakisoba')) {
-              cat = 'yakisoba';
-            } else if (d.id.includes('yakiniku') || d.name.toLowerCase().includes('yakiniku')) {
-              cat = 'yakiniku';
-            } else if (!cat || (cat as string) === 'sushi') {
-              if (d.id.includes('hosomaki') || d.name.toLowerCase().includes('hosomaki')) {
-                cat = 'hosomaki';
-              } else if (d.id.includes('uramaki') || d.name.toLowerCase().includes('uramaki')) {
-                cat = 'uramaki';
-              } else if (d.id.includes('usuzuk') || d.name.toLowerCase().includes('usuzuk')) {
-                cat = 'usuzukiri';
-              } else if (d.id.includes('surtido') || d.name.toLowerCase().includes('surtido')) {
-                cat = 'surtidos';
-              } else {
-                cat = 'nigiri';
-              }
-            }
-            return {
-              ...d,
-              ...(initial ? { photoUrl: initial.photoUrl } : {}),
-              category: cat,
-            };
-          });
-        }
-      }
-    } catch {
-      console.warn('Could not load dishes from localStorage');
-    }
-    return [...customFromPrev, ...INITIAL_DISHES];
-  });
+  const [dishes, setDishes] = useState<Dish[]>(() => loadStoredDishes());
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(dishes));
-    } catch {
-      console.warn('Could not save dishes to localStorage');
-    }
+    saveStoredDishes(dishes);
   }, [dishes]);
 
   // 4. PIN Protection State
@@ -793,16 +714,13 @@ export default function App() {
         onClose={() => setIsInstallGuideOpen(false)}
       />
 
-      {/* Keep PinModal above DishDetailModal and BackupModal */}
-      <div className="relative z-60">
-        <PinModal
-          isOpen={pinModal.isOpen}
-          mode={pinModal.mode}
-          actionDescription={pinModal.actionDescription}
-          onClose={handlePinModalClose}
-          onSuccess={handlePinModalSuccess}
-        />
-      </div>
+      <PinModal
+        isOpen={pinModal.isOpen}
+        mode={pinModal.mode}
+        actionDescription={pinModal.actionDescription}
+        onClose={handlePinModalClose}
+        onSuccess={handlePinModalSuccess}
+      />
 
       {toastMessage && (
         <div

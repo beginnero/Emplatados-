@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, type ChangeEvent, type FormEvent } from 'react';
 import {
   X,
   Upload,
@@ -69,7 +69,7 @@ export default function DishFormModal({ initialDish, onSave, onClose }: DishForm
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -130,7 +130,7 @@ export default function DishFormModal({ initialDish, onSave, onClose }: DishForm
     setIngredients(ingredients.filter((_, i) => i !== index));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       setFormError('Indica el nombre del plato antes de guardar.');
@@ -296,7 +296,7 @@ export default function DishFormModal({ initialDish, onSave, onClose }: DishForm
                     src={getImageUrl(photoUrl)}
                     alt="Vista previa"
                     referrerPolicy="no-referrer"
-                    className="w-32 h-22 object-cover rounded-xl border border-black/10 dark:border-white/10"
+                    className="w-32 h-22 object-contain rounded-xl border border-black/10 dark:border-white/10 bg-[#f5f4f0] dark:bg-[#141413] p-1"
                   />
                 ) : (
                   <div className="w-32 h-22 rounded-xl border border-dashed border-black/15 dark:border-white/15 flex flex-col items-center justify-center text-[#7a7a74] dark:text-[#8a8a82] bg-[#f5f4f0] dark:bg-[#141413]">
