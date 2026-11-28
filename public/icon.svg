@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#1a1a18" />
+  <!-- Chopsticks -->
+  <path d="M180 120 L356 218" stroke="#4cc376" stroke-width="18" stroke-linecap="round" />
+  <path d="M164 156 L346 236" stroke="#f5f4f0" stroke-width="16" stroke-linecap="round" />
+  <!-- Rim -->
+  <path d="M108 258 H404" stroke="#f5f4f0" stroke-width="20" stroke-linecap="round" />
+  <!-- Donburi Bowl -->
+  <path d="M118 258 C118 348 178 388 256 388 C334 388 394 348 394 258 Z" fill="#f5f4f0" />
+  <!-- Bowl Foot -->
+  <rect x="206" y="384" width="100" height="24" rx="8" fill="#4cc376" />
+  <!-- Subtle steam / garnish dot -->
+  <circle cx="256" cy="212" r="14" fill="#4cc376" />
+</svg>

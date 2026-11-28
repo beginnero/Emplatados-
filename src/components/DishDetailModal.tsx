@@ -6,6 +6,7 @@ import {
   ShieldAlert,
   Maximize2,
   UtensilsCrossed,
+  Printer,
 } from 'lucide-react';
 import { Dish } from '../types';
 import { STATIONS, CATEGORIES } from '../data/initialDishes';
@@ -18,6 +19,7 @@ interface DishDetailModalProps {
   onClose: () => void;
   onEdit: (dish: Dish) => void;
   onDelete: (dishId: string) => void;
+  onPrint?: (dish: Dish) => void;
 }
 
 export default function DishDetailModal({
@@ -25,6 +27,7 @@ export default function DishDetailModal({
   onClose,
   onEdit,
   onDelete,
+  onPrint,
 }: DishDetailModalProps) {
   const [isPhotoZoomed, setIsPhotoZoomed] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -131,6 +134,18 @@ export default function DishDetailModal({
               </div>
             ) : (
               <>
+                {onPrint && (
+                  <button
+                    id="btn-modal-print"
+                    type="button"
+                    onClick={() => onPrint(dish)}
+                    title="Imprimir o descargar PDF (A4)"
+                    aria-label="Imprimir o descargar PDF A4"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl text-[#6c6c66] dark:text-[#9a9991] hover:bg-black/5 dark:hover:bg-white/6 hover:text-[#1a1a18] dark:hover:text-[#f0efe8] transition-colors cursor-pointer"
+                  >
+                    <Printer className="h-4 w-4" />
+                  </button>
+                )}
                 <button
                   id="btn-modal-edit"
                   type="button"
@@ -169,7 +184,7 @@ export default function DishDetailModal({
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-6">
           {/* 1. Plating Photo + Quick Specs */}
           <div className="space-y-4">
-            <div className="relative aspect-16/10 w-full overflow-hidden rounded-2xl bg-[#eceae4] dark:bg-[#1a1a18] group">
+            <div className="relative h-64 sm:h-80 w-full overflow-hidden rounded-2xl bg-[#eceae4] dark:bg-[#1a1a18] p-2 flex items-center justify-center group">
               {!imgError && dish.photoUrl ? (
                 <>
                   <img
@@ -177,7 +192,7 @@ export default function DishDetailModal({
                     alt={`Foto de emplatado de ${dish.name}`}
                     referrerPolicy="no-referrer"
                     onClick={() => setIsPhotoZoomed(true)}
-                    className="h-full w-full object-cover cursor-zoom-in"
+                    className="h-full w-full object-contain rounded-xl cursor-zoom-in"
                     onError={() => {
                       if (!triedJpgFallback && dish.photoUrl.includes('.webp')) {
                         setTriedJpgFallback(true);

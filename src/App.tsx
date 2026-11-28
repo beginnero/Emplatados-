@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Plus, Search, X } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { Plus, Search, X, WifiOff, Printer } from 'lucide-react';
 import { Dish, DishCategory } from './types';
 import { INITIAL_DISHES, CATEGORIES } from './data/initialDishes';
 import Header from './components/Header';
@@ -7,9 +7,19 @@ import DishCard from './components/DishCard';
 import DishDetailModal from './components/DishDetailModal';
 import DishFormModal from './components/DishFormModal';
 import KitchenTimer from './components/KitchenTimer';
+import PinModal, { PinModalMode } from './components/PinModal';
+import BackupModal, { BackupFilePayload } from './components/BackupModal';
+import PrintMenuModal from './components/PrintMenuModal';
+import PrintableDishSheet from './components/PrintableDishSheet';
+import { PWAInstallGuideModal } from './components/PWAInstallButton';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { hasPinConfigured } from './utils/pinLock';
+import { generateDishesPdfBlob, triggerBlobDownload } from './utils/pdfGenerator';
 
 const STORAGE_KEY = 'restaurant_kitchen_menu_v84';
 const THEME_KEY = 'kitchen_manual_theme';
+const LAST_BACKUP_KEY = 'kitchen_manual_last_backup';
 
 export default function App() {
   // 1. Light / Dark Theme (Pedidosapp palette)
@@ -40,7 +50,12 @@ export default function App() {
     }
   }, [theme]);
 
-  // 2. Dish Catalog State with LocalStorage Persistence
+  // 2. Offline & PWA Installation Status
+  const isOnline = useOnlineStatus();
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [isInstallGuideOpen, setIsInstallGuideOpen] = useState(false);
+
+  // 3. Dish Catalog State with LocalStorage Persistence
   const [dishes, setDishes] = useState<Dish[]>(() => {
     let customFromPrev: Dish[] = [];
     const initialIds = new Set(INITIAL_DISHES.map((d) => d.id));
@@ -53,35 +68,9 @@ export default function App() {
           customFromPrev = parsedPrev.filter((d: Dish) => !initialIds.has(d.id));
         }
       }
-      localStorage.removeItem('restaurant_kitchen_menu_v55');
-      localStorage.removeItem('restaurant_kitchen_menu_v56');
-      localStorage.removeItem('restaurant_kitchen_menu_v57');
-      localStorage.removeItem('restaurant_kitchen_menu_v58');
-      localStorage.removeItem('restaurant_kitchen_menu_v59');
-      localStorage.removeItem('restaurant_kitchen_menu_v60');
-      localStorage.removeItem('restaurant_kitchen_menu_v61');
-      localStorage.removeItem('restaurant_kitchen_menu_v62');
-      localStorage.removeItem('restaurant_kitchen_menu_v63');
-      localStorage.removeItem('restaurant_kitchen_menu_v64');
-      localStorage.removeItem('restaurant_kitchen_menu_v65');
-      localStorage.removeItem('restaurant_kitchen_menu_v66');
-      localStorage.removeItem('restaurant_kitchen_menu_v67');
-      localStorage.removeItem('restaurant_kitchen_menu_v68');
-      localStorage.removeItem('restaurant_kitchen_menu_v69');
-      localStorage.removeItem('restaurant_kitchen_menu_v70');
-      localStorage.removeItem('restaurant_kitchen_menu_v71');
-      localStorage.removeItem('restaurant_kitchen_menu_v72');
-      localStorage.removeItem('restaurant_kitchen_menu_v73');
-      localStorage.removeItem('restaurant_kitchen_menu_v74');
-      localStorage.removeItem('restaurant_kitchen_menu_v75');
-      localStorage.removeItem('restaurant_kitchen_menu_v76');
-      localStorage.removeItem('restaurant_kitchen_menu_v77');
-      localStorage.removeItem('restaurant_kitchen_menu_v78');
-      localStorage.removeItem('restaurant_kitchen_menu_v79');
-      localStorage.removeItem('restaurant_kitchen_menu_v80');
-      localStorage.removeItem('restaurant_kitchen_menu_v81');
-      localStorage.removeItem('restaurant_kitchen_menu_v82');
-      localStorage.removeItem('restaurant_kitchen_menu_v83');
+      for (let v = 55; v <= 83; v++) {
+        localStorage.removeItem(`restaurant_kitchen_menu_v${v}`);
+      }
     } catch {
       // Ignore
     }
@@ -144,7 +133,37 @@ export default function App() {
     }
   }, [dishes]);
 
-  // 3. Filters, Modals & Toast
+  // 4. PIN Protection State
+  const [hasPin, setHasPin] = useState<boolean>(() => hasPinConfigured());
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(false);
+  const [pinModal, setPinModal] = useState<{
+    isOpen: boolean;
+    mode: PinModalMode;
+    actionDescription?: string;
+  }>({ isOpen: false, mode: 'unlock' });
+  const pendingProtectedActionRef = useRef<(() => void) | null>(null);
+
+  // 5. Backup State
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_BACKUP_KEY);
+    } catch {
+      return null;
+    }
+  });
+
+  // 6. Print & PDF State (A4 single dish per page)
+  const [isPrintMenuOpen, setIsPrintMenuOpen] = useState(false);
+  const [printFocusedDish, setPrintFocusedDish] = useState<Dish | null>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfProgress, setPdfProgress] = useState<{ current: number; total: number } | null>(null);
+  const [printJob, setPrintJob] = useState<{
+    dishes: Dish[];
+    includeRecipe: boolean;
+  } | null>(null);
+
+  // 7. Filters, Modals & Toast
   const [selectedCategory, setSelectedCategory] = useState<DishCategory>('todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewingDish, setViewingDish] = useState<Dish | null>(null);
@@ -158,7 +177,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = setTimeout(() => setToastMessage(null), 2600);
+    const timer = setTimeout(() => setToastMessage(null), 2800);
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
@@ -190,24 +209,93 @@ export default function App() {
     });
   }, [dishes, selectedCategory, searchQuery]);
 
-  // Handlers
+  // PIN Guard Helper
+  const runProtectedAction = (description: string, action: () => void) => {
+    if (!hasPin || isUnlocked) {
+      action();
+      return;
+    }
+    pendingProtectedActionRef.current = action;
+    setPinModal({
+      isOpen: true,
+      mode: 'unlock',
+      actionDescription: description,
+    });
+  };
+
+  const handlePinModalSuccess = (mode: PinModalMode) => {
+    const configured = hasPinConfigured();
+    setHasPin(configured);
+    setPinModal({ isOpen: false, mode: 'unlock' });
+
+    if (mode === 'unlock') {
+      setIsUnlocked(true);
+      const pending = pendingProtectedActionRef.current;
+      pendingProtectedActionRef.current = null;
+      if (pending) {
+        pending();
+      } else {
+        showToast('Edición desbloqueada');
+      }
+    } else if (mode === 'setup') {
+      setIsUnlocked(true);
+      showToast('PIN de protección activado');
+    } else if (mode === 'change') {
+      setIsUnlocked(true);
+      showToast('PIN actualizado');
+    } else if (mode === 'disable') {
+      setIsUnlocked(false);
+      showToast('Protección con PIN desactivada');
+    }
+  };
+
+  const handlePinModalClose = () => {
+    pendingProtectedActionRef.current = null;
+    setPinModal((prev) => ({ ...prev, isOpen: false }));
+  };
+
+  const handleLockToggleClick = () => {
+    if (!hasPin) {
+      setPinModal({ isOpen: true, mode: 'setup' });
+      return;
+    }
+    if (isUnlocked) {
+      setIsUnlocked(false);
+      showToast('Edición bloqueada');
+    } else {
+      pendingProtectedActionRef.current = null;
+      setPinModal({
+        isOpen: true,
+        mode: 'unlock',
+        actionDescription: 'Introduce el PIN para desbloquear la edición en esta sesión.',
+      });
+    }
+  };
+
+  // Protected Dish CRUD Handlers
   const handleStartNewDish = () => {
-    setEditingDish(null);
-    setIsFormOpen(true);
+    runProtectedAction('Introduce el PIN para añadir un plato nuevo.', () => {
+      setEditingDish(null);
+      setIsFormOpen(true);
+    });
   };
 
   const handleEditDish = (dish: Dish) => {
-    setViewingDish(null);
-    setEditingDish(dish);
-    setIsFormOpen(true);
+    runProtectedAction(`Introduce el PIN para editar «${dish.name}».`, () => {
+      setViewingDish(null);
+      setEditingDish(dish);
+      setIsFormOpen(true);
+    });
   };
 
   const handleDeleteDish = (dishId: string) => {
-    setDishes((prev) => prev.filter((d) => d.id !== dishId));
-    if (viewingDish?.id === dishId) {
-      setViewingDish(null);
-    }
-    showToast('Ficha eliminada');
+    runProtectedAction('Introduce el PIN para eliminar esta ficha.', () => {
+      setDishes((prev) => prev.filter((d) => d.id !== dishId));
+      if (viewingDish?.id === dishId) {
+        setViewingDish(null);
+      }
+      showToast('Ficha eliminada');
+    });
   };
 
   const handleSaveDish = (savedDish: Dish) => {
@@ -226,61 +314,258 @@ export default function App() {
     showToast('Ficha guardada');
   };
 
-  const handleExportMenu = () => {
-    const dataStr =
-      'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(dishes, null, 2));
+  // Backup Handlers
+  const buildBackupPayload = (): { json: string; fileName: string; exportedAt: string } => {
+    const exportedAt = new Date().toISOString();
+    const payload: BackupFilePayload = {
+      app: 'Fichas de Cocina',
+      version: 1,
+      exportedAt,
+      totalDishes: dishes.length,
+      dishes,
+    };
+    return {
+      json: JSON.stringify(payload, null, 2),
+      fileName: `fichas_cocina_backup_${exportedAt.slice(0, 10)}.json`,
+      exportedAt,
+    };
+  };
+
+  const markBackupTimestamp = (iso: string) => {
+    setLastBackupAt(iso);
+    try {
+      localStorage.setItem(LAST_BACKUP_KEY, iso);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleDownloadBackup = () => {
+    const { json, fileName, exportedAt } = buildBackupPayload();
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute(
-      'download',
-      `menu_cocina_recetas_${new Date().toISOString().slice(0, 10)}.json`
-    );
+    downloadAnchor.href = url;
+    downloadAnchor.download = fileName;
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
-    showToast('Copia exportada');
+    URL.revokeObjectURL(url);
+    markBackupTimestamp(exportedAt);
+    showToast('Copia de seguridad descargada');
   };
 
-  const handleImportMenu = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
+  const handleShareBackup = async () => {
+    const { json, fileName, exportedAt } = buildBackupPayload();
+    const file = new File([json], fileName, { type: 'application/json' });
+
+    if (
+      typeof navigator.share === 'function' &&
+      (!navigator.canShare || navigator.canShare({ files: [file] }))
+    ) {
       try {
-        const content = e.target?.result as string;
-        const parsed = JSON.parse(content);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setDishes(parsed);
-          showToast('Carta importada correctamente');
-        } else {
-          showToast('El archivo no tiene un formato válido');
+        await navigator.share({
+          title: 'Copia de seguridad - Fichas de Cocina',
+          text: `Copia de seguridad con ${dishes.length} platos`,
+          files: [file],
+        });
+        markBackupTimestamp(exportedAt);
+        showToast('Copia compartida');
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
         }
-      } catch {
-        showToast('No se pudo leer el archivo');
       }
-    };
-    reader.readAsText(file);
+    }
+
+    handleDownloadBackup();
+  };
+
+  const handleRestoreBackup = (incomingDishes: Dish[], strategy: 'replace' | 'merge') => {
+    runProtectedAction('Introduce el PIN para restaurar una copia de seguridad.', () => {
+      if (strategy === 'replace') {
+        setDishes(incomingDishes);
+        setSelectedCategory('todos');
+        setSearchQuery('');
+        setIsBackupModalOpen(false);
+        showToast(`Carta restaurada (${incomingDishes.length} platos)`);
+      } else {
+        let addedCount = 0;
+        setDishes((prev) => {
+          const existingIds = new Set(prev.map((d) => d.id));
+          const toAdd = incomingDishes.filter((d) => !existingIds.has(d.id));
+          addedCount = toAdd.length;
+          return [...toAdd, ...prev];
+        });
+        setIsBackupModalOpen(false);
+        showToast(
+          addedCount > 0
+            ? `Se añadieron ${addedCount} platos nuevos`
+            : 'No había platos nuevos que añadir'
+        );
+      }
+    });
   };
 
   const handleResetDefault = () => {
-    setDishes(INITIAL_DISHES);
-    setSelectedCategory('todos');
-    setSearchQuery('');
-    showToast('Carta oficial restaurada');
+    runProtectedAction('Introduce el PIN para restaurar la carta oficial.', () => {
+      setDishes(INITIAL_DISHES);
+      setSelectedCategory('todos');
+      setSearchQuery('');
+      setIsBackupModalOpen(false);
+      showToast('Carta oficial restaurada');
+    });
   };
 
+  const handleInstallClick = async () => {
+    const result = await install();
+    if (result === 'accepted') {
+      showToast('Aplicación instalada en tu dispositivo');
+    } else if (result === 'unavailable') {
+      setIsInstallGuideOpen(true);
+    }
+  };
+
+  const handleSelectionSync = useCallback((selectedDishes: Dish[], includeRecipe: boolean) => {
+    setPrintJob({ dishes: selectedDishes, includeRecipe });
+  }, []);
+
+  const handleOpenBatchPrint = () => {
+    setPrintFocusedDish(null);
+    setIsPrintMenuOpen(true);
+  };
+
+  const handleOpenDishPrint = (dish: Dish) => {
+    setPrintFocusedDish(dish);
+    setIsPrintMenuOpen(true);
+  };
+
+  const handleDownloadPdf = async (selectedDishes: Dish[], includeRecipe: boolean) => {
+    if (selectedDishes.length === 0 || isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setPdfProgress({ current: 0, total: selectedDishes.length });
+    try {
+      const { blob, fileName } = await generateDishesPdfBlob(selectedDishes, {
+        includeRecipe,
+        onProgress: (current, total) => setPdfProgress({ current, total }),
+      });
+      triggerBlobDownload(blob, fileName);
+      showToast(
+        selectedDishes.length === 1
+          ? 'PDF A4 descargado'
+          : `PDF A4 descargado (${selectedDishes.length} folios)`
+      );
+    } catch {
+      showToast('No se pudo generar el PDF. Inténtalo de nuevo.');
+    } finally {
+      setIsGeneratingPdf(false);
+      setPdfProgress(null);
+    }
+  };
+
+  const handleSharePdf = async (selectedDishes: Dish[], includeRecipe: boolean) => {
+    if (selectedDishes.length === 0 || isGeneratingPdf) return;
+    setIsGeneratingPdf(true);
+    setPdfProgress({ current: 0, total: selectedDishes.length });
+    try {
+      const { blob, fileName } = await generateDishesPdfBlob(selectedDishes, {
+        includeRecipe,
+        onProgress: (current, total) => setPdfProgress({ current, total }),
+      });
+      const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+
+      if (
+        typeof navigator.share === 'function' &&
+        (!navigator.canShare || navigator.canShare({ files: [pdfFile] }))
+      ) {
+        try {
+          await navigator.share({
+            title:
+              selectedDishes.length === 1
+                ? `Emplatado - ${selectedDishes[0].name}`
+                : `Emplatados A4 (${selectedDishes.length} platos)`,
+            files: [pdfFile],
+          });
+          showToast('PDF compartido');
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+
+      triggerBlobDownload(blob, fileName);
+      showToast('PDF A4 descargado');
+    } catch {
+      showToast('No se pudo generar el PDF');
+    } finally {
+      setIsGeneratingPdf(false);
+      setPdfProgress(null);
+    }
+  };
+
+  // Must remain 100% synchronous inside user click event so browsers allow print()
+  const handleDirectPrint = () => {
+    const isInsideIframe = (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+    try {
+      window.print();
+      if (isInsideIframe) {
+        showToast('Si la vista previa bloquea imprimir, usa «Descargar PDF (A4)»');
+      }
+    } catch {
+      showToast('Usa «Descargar PDF (A4)» para guardar o imprimir los folios');
+    }
+  };
+
+  const activePrintDishes = useMemo(() => {
+    if (printJob) return printJob.dishes;
+    if (viewingDish) return [viewingDish];
+    return filteredDishes;
+  }, [printJob, viewingDish, filteredDishes]);
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#f5f4f0] dark:bg-[#141413] text-[#1a1a18] dark:text-[#f0efe8]">
-      <Header
-        theme={theme}
-        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-        onNewDish={handleStartNewDish}
-        onExport={handleExportMenu}
-        onImport={handleImportMenu}
-        onResetDefault={handleResetDefault}
-        onLogoClick={() => {
-          setSelectedCategory('todos');
-          setSearchQuery('');
-        }}
-      />
+    <>
+      <div className="min-h-screen flex flex-col bg-[#f5f4f0] dark:bg-[#141413] text-[#1a1a18] dark:text-[#f0efe8] print:hidden">
+        <Header
+          theme={theme}
+          onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          onNewDish={handleStartNewDish}
+          onLogoClick={() => {
+            setSelectedCategory('todos');
+            setSearchQuery('');
+          }}
+          hasPin={hasPin}
+          isUnlocked={isUnlocked}
+          onLockToggleClick={handleLockToggleClick}
+          onOpenPinSetup={() => setPinModal({ isOpen: true, mode: 'setup' })}
+          onOpenPinChange={() => setPinModal({ isOpen: true, mode: 'change' })}
+          onOpenPinDisable={() => setPinModal({ isOpen: true, mode: 'disable' })}
+          onOpenBackup={() => setIsBackupModalOpen(true)}
+          onOpenPrintMenu={handleOpenBatchPrint}
+          isInstallable={isInstallable}
+          isInstalled={isInstalled}
+          onInstallClick={() => void handleInstallClick()}
+          onOpenInstallGuide={() => setIsInstallGuideOpen(true)}
+        />
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="border-b border-amber-300/60 dark:border-amber-700/40 bg-amber-50 dark:bg-amber-950/35 px-4 py-2 text-center text-xs font-medium text-amber-900 dark:text-amber-200 flex items-center justify-center gap-2"
+        >
+          <WifiOff className="h-3.5 w-3.5 shrink-0" />
+          <span>Modo sin conexión · Funcionando desde la memoria del dispositivo</span>
+        </div>
+      )}
 
       <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-4 sm:py-6 pb-20">
         {/* Clean Search Row */}
@@ -324,6 +609,15 @@ export default function App() {
                 Ver todos
               </button>
             )}
+            <button
+              id="btn-open-print-bar"
+              type="button"
+              onClick={handleOpenBatchPrint}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#1e1e1c] px-3 text-xs font-medium text-[#1a1a18] dark:text-[#f0efe8] hover:bg-black/4 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5 text-[#2a8549] dark:text-[#4cc376]" />
+              <span>Imprimir / PDF A4</span>
+            </button>
           </div>
         </div>
 
@@ -445,6 +739,7 @@ export default function App() {
         onClose={() => setViewingDish(null)}
         onEdit={handleEditDish}
         onDelete={handleDeleteDish}
+        onPrint={handleOpenDishPrint}
       />
 
       {isFormOpen && (
@@ -458,14 +753,77 @@ export default function App() {
         />
       )}
 
+      <PrintMenuModal
+        isOpen={isPrintMenuOpen}
+        dishes={dishes}
+        currentCategory={selectedCategory}
+        filteredDishes={filteredDishes}
+        focusedDish={printFocusedDish}
+        isGeneratingPdf={isGeneratingPdf}
+        pdfProgress={pdfProgress}
+        onClose={() => {
+          setIsPrintMenuOpen(false);
+          setPrintFocusedDish(null);
+        }}
+        onSelectionSync={handleSelectionSync}
+        onDownloadPdf={handleDownloadPdf}
+        onSharePdf={handleSharePdf}
+        onDirectPrint={handleDirectPrint}
+      />
+
+      <BackupModal
+        isOpen={isBackupModalOpen}
+        dishes={dishes}
+        lastBackupAt={lastBackupAt}
+        hasPin={hasPin}
+        isUnlocked={isUnlocked}
+        onClose={() => setIsBackupModalOpen(false)}
+        onDownloadBackup={handleDownloadBackup}
+        onShareBackup={handleShareBackup}
+        onRestoreBackup={handleRestoreBackup}
+        onResetOfficial={handleResetDefault}
+      />
+
+      <PWAInstallGuideModal
+        isOpen={isInstallGuideOpen}
+        isInstallable={isInstallable}
+        isInstalled={isInstalled}
+        isIOS={isIOS}
+        onTriggerInstall={() => void handleInstallClick()}
+        onClose={() => setIsInstallGuideOpen(false)}
+      />
+
+      {/* Keep PinModal above DishDetailModal and BackupModal */}
+      <div className="relative z-60">
+        <PinModal
+          isOpen={pinModal.isOpen}
+          mode={pinModal.mode}
+          actionDescription={pinModal.actionDescription}
+          onClose={handlePinModalClose}
+          onSuccess={handlePinModalSuccess}
+        />
+      </div>
+
       {toastMessage && (
         <div
           role="status"
-          className="fixed bottom-18 sm:bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-xl bg-[#1a1a18] dark:bg-[#f0efe8] px-4 py-2.5 text-xs font-medium text-white dark:text-[#1a1a18] shadow-lg whitespace-nowrap"
+          className="fixed bottom-18 sm:bottom-6 left-1/2 -translate-x-1/2 z-70 rounded-xl bg-[#1a1a18] dark:bg-[#f0efe8] px-4 py-2.5 text-xs font-medium text-white dark:text-[#1a1a18] shadow-lg whitespace-nowrap"
         >
           {toastMessage}
         </div>
       )}
     </div>
+
+    {/* Dedicated Print-Only A4 Sheets Container (1 dish = 1 A4 page) */}
+    <div id="print-sheets-root" className="hidden print:block bg-white text-[#1a1a18]">
+      {activePrintDishes.map((dish) => (
+        <PrintableDishSheet
+          key={dish.id}
+          dish={dish}
+          includeRecipe={printJob?.includeRecipe ?? false}
+        />
+      ))}
+    </div>
+  </>
   );
 }
